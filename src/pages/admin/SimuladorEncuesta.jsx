@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback, memo } from 'react'
+import { useState, useEffect, useMemo, useCallback, memo, Fragment } from 'react'
 import { supabase } from '../../lib/supabase'
 
 // ── Evalúa condicionales ──
@@ -56,9 +56,20 @@ const PreguntaScreen = memo(function PreguntaScreen({
         {pregunta.tipo === 'si_no' && ['Sí', 'No'].map(op => (
           <button key={op} onClick={() => onChange(op)} style={btnOpcion(respuesta === op)}>{op}</button>
         ))}
-        {pregunta.tipo === 'opcion_multiple' && opciones.map(op => (
-          <button key={op.id} onClick={() => onChange(op.texto)} style={btnOpcion(respuesta === op.texto)}>{op.texto}</button>
-        ))}
+        {pregunta.tipo === 'opcion_multiple' && opciones.map((op, i) => {
+          const grupo = (op.grupo || '').trim()
+          const grupoPrev = i > 0 ? (opciones[i - 1].grupo || '').trim() : ''
+          return (
+            <Fragment key={op.id}>
+              {grupo && grupo !== grupoPrev && (
+                <div style={{ fontSize: 12, fontWeight: 800, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: '.05em', margin: '14px 0 6px', paddingBottom: 3, borderBottom: '1px solid var(--border2)' }}>
+                  {grupo}
+                </div>
+              )}
+              <button onClick={() => onChange(op.texto)} style={btnOpcion(respuesta === op.texto)}>{op.texto}</button>
+            </Fragment>
+          )
+        })}
         {pregunta.tipo === 'escala' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
