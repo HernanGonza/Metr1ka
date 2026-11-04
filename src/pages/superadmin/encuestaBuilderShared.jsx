@@ -138,7 +138,18 @@ export function PreguntaCard({ pregunta, index, total, todasPreguntas, onUpdate,
   const tieneCondicionales = pregunta.condicionales?.reglas?.length > 0
 
   function addOpcion() {
-    onUpdate({ ...pregunta, opciones: [...(pregunta.opciones || []), { texto: '', orden: (pregunta.opciones?.length || 0) + 1 }] })
+    const ops = pregunta.opciones || []
+    // La opción nueva hereda el bloque de la anterior
+    const grupo = ops.length ? (ops[ops.length - 1].grupo || null) : null
+    onUpdate({ ...pregunta, opciones: [...ops, { texto: '', orden: ops.length + 1, grupo }] })
+  }
+  function updateGrupo(i, grupo) {
+    onUpdate({ ...pregunta, opciones: pregunta.opciones.map((o, idx) => idx === i ? { ...o, grupo } : o) })
+  }
+  // Copia el bloque de la opción i a todas las siguientes
+  function aplicarGrupoAbajo(i) {
+    const g = pregunta.opciones[i].grupo || null
+    onUpdate({ ...pregunta, opciones: pregunta.opciones.map((o, idx) => idx > i ? { ...o, grupo: g } : o) })
   }
   function updateOpcion(i, texto) {
     onUpdate({ ...pregunta, opciones: pregunta.opciones.map((o, idx) => idx === i ? { ...o, texto } : o) })
@@ -273,14 +284,28 @@ export function PreguntaCard({ pregunta, index, total, todasPreguntas, onUpdate,
             <div>
               <label style={labelStyle}>Opciones</label>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {(pregunta.opciones || []).map((op, i) => (
-                  <div key={i} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <span style={{ fontSize: 11, color: 'var(--ink3)', fontWeight: 700, width: 18, textAlign: 'center' }}>{String.fromCharCode(65+i)}</span>
-                    <input value={op.texto} onChange={e => updateOpcion(i, e.target.value)} placeholder={`Opción ${String.fromCharCode(65+i)}`}
-                      style={{ ...inputStyle, flex: 1 }} />
-                    <button onClick={() => removeOpcion(i)} style={{ width: 28, height: 28, border: '1px solid var(--border)', borderRadius: 6, background: 'var(--paper)', cursor: 'pointer', color: 'var(--danger)', fontSize: 14, flexShrink: 0 }}>×</button>
+                {(pregunta.opciones || []).map((op, i) => {
+                  const grupoPrev = i > 0 ? (pregunta.opciones[i - 1].grupo || '') : ''
+                  const grupoAct = op.grupo || ''
+                  return (
+                  <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {grupoAct && grupoAct !== grupoPrev && (
+                      <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent2)', textTransform: 'uppercase', letterSpacing: '.04em', marginTop: i > 0 ? 6 : 0, borderBottom: '1px solid var(--border)', paddingBottom: 2 }}>
+                        {grupoAct}
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <span style={{ fontSize: 11, color: 'var(--ink3)', fontWeight: 700, width: 18, textAlign: 'center' }}>{String.fromCharCode(65+i)}</span>
+                      <input value={op.texto} onChange={e => updateOpcion(i, e.target.value)} placeholder={`Opción ${String.fromCharCode(65+i)}`}
+                        style={{ ...inputStyle, flex: 1 }} />
+                      <input value={grupoAct} onChange={e => updateGrupo(i, e.target.value || null)} placeholder="Bloque (opcional)"
+                        style={{ ...inputStyle, width: 150, flexShrink: 0 }} />
+                      <button type="button" title="Copiar este bloque a las opciones siguientes" onClick={() => aplicarGrupoAbajo(i)}
+                        style={{ width: 28, height: 28, border: '1px solid var(--border)', borderRadius: 6, background: 'var(--paper)', cursor: 'pointer', color: 'var(--ink3)', fontSize: 12, flexShrink: 0 }}>↓</button>
+                      <button onClick={() => removeOpcion(i)} style={{ width: 28, height: 28, border: '1px solid var(--border)', borderRadius: 6, background: 'var(--paper)', cursor: 'pointer', color: 'var(--danger)', fontSize: 14, flexShrink: 0 }}>×</button>
+                    </div>
                   </div>
-                ))}
+                )})}
                 <button onClick={addOpcion}
                   style={{ padding: '7px 14px', border: '1.5px dashed var(--border2)', borderRadius: 'var(--r)', background: 'none', cursor: 'pointer', fontSize: 12, color: 'var(--accent2)', fontWeight: 600, fontFamily: 'DM Sans', marginTop: 2 }}>
                   + Agregar opción

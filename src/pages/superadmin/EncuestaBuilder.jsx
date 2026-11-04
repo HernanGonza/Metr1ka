@@ -136,7 +136,7 @@ export default function EncuestaBuilder() {
 
         if (p.opciones?.length > 0) {
           const { error: oErr } = await supabase.from('opciones_pregunta').insert(
-            p.opciones.map((o, j) => ({ pregunta_id: pData.id, texto: o.texto, orden: j + 1 }))
+            p.opciones.map((o, j) => ({ pregunta_id: pData.id, texto: o.texto, orden: j + 1, ...(o.grupo?.trim() ? { grupo: o.grupo.trim() } : {}) }))
           )
           if (oErr) throw oErr
         }
