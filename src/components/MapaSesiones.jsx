@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Select } from './ui'
+import { supabase } from '../lib/supabase'
 
 // Extraído de EncuestaDetalle.jsx (era `MapaEncuesta`, atado solo a la
 // pantalla de campo) — el mapa en sí no sabe nada de zonas/polígonos, solo
@@ -18,15 +19,20 @@ function popupHTML(s, resp, color, variant) {
   return `<div style="font-family:DM Sans,sans-serif;font-size:12px;line-height:1.6"><b>${titulo}</b>${resp !== '__all__' ? `<br><span style="color:${color};font-weight:700">${resp}</span>` : ''}<br><span style="color:#9ca3af;font-size:10px">${fecha}</span></div>`
 }
 
-export default function MapaSesiones({ sesiones, columnas, onCargar, loading, variant = 'campo', disclaimer }) {
+export default function MapaSesiones({ sesiones, columnas, onCargar, loading, variant = 'campo', disclaimer, encuestaId, onRecargar }) {
   const mapRef    = useRef(null)
   const instRef   = useRef(null)
   const capasRef  = useRef([])
-  const fittedRef = useRef(false)
+  const fittedRef = useRef(null)
   const [L, setL] = useState(null)
   const [listo, setListo] = useState(0)
   const [filtroCol, setFiltroCol] = useState('')
   const [capas, setCapas] = useState({})
+  // Capa de polígonos de zonas (solo campo): se piden recién al encenderla.
+  const zonasLayerRef = useRef(null)
+  const [mostrarZonas, setMostrarZonas] = useState(false)
+  const [zonas, setZonas] = useState(null)
+  const [cargandoZonas, setCargandoZonas] = useState(false)
 
   const valoresUnicos = useMemo(() => {
     if (!filtroCol) return []
@@ -95,7 +101,7 @@ export default function MapaSesiones({ sesiones, columnas, onCargar, loading, va
       grupos[resp].push(s)
     })
     const todosVisibles = []
-    const tieneCluster = !!window.L?.MarkerClusterGroup
+    const tieneCluster = variant === 'online' && !!window.L?.MarkerClusterGroup
     Object.entries(grupos).forEach(([resp, pts]) => {
       const color = (resp !== '__all__' && filtroCol) ? (colorPorValor[resp] || 'var(--ink4)') : 'var(--accent)'
       const layer = tieneCluster
@@ -111,11 +117,43 @@ export default function MapaSesiones({ sesiones, columnas, onCargar, loading, va
       })
       layer.addTo(mapa); capasRef.current.push(layer)
     })
-    if (todosVisibles.length > 0 && !fittedRef.current) {
-      mapa.fitBounds(L.latLngBounds(todosVisibles.map(s => [s.lat, s.lng])), { padding: [40,40], maxZoom: 16 })
-      fittedRef.current = true
+    // Centra directo en los puntos cada vez que cambia el conjunto de sesiones
+    // (carga inicial, recarga, checks de positivas/negativas), no en cada
+    // cambio de color/capa para no pelear con el zoom del usuario.
+    if (todosVisibles.length > 0 && fittedRef.current !== sesiones) {
+      mapa.invalidateSize()
+      mapa.fitBounds(L.latLngBounds(todosVisibles.map(s => [s.lat, s.lng])), { padding: [40,40], maxZoom: 16, animate: false })
+      fittedRef.current = sesiones
     }
   }, [sesiones, filtroCol, capas, colorPorValor, listo, L, variant])
+
+  useEffect(() => {
+    if (!mostrarZonas || zonas || !encuestaId) return
+    let cancelled = false
+    setCargandoZonas(true)
+    supabase.rpc('get_zonas_con_sesiones', { p_encuesta_id: encuestaId }).then(({ data, error }) => {
+      if (cancelled) return
+      if (error) console.error('MapaSesiones zonas:', error)
+      setZonas(Array.isArray(data) ? data : [])
+      setCargandoZonas(false)
+    })
+    return () => { cancelled = true }
+  }, [mostrarZonas, zonas, encuestaId])
+
+  useEffect(() => {
+    const mapa = instRef.current; if (!mapa || !L) return
+    if (zonasLayerRef.current) { try { mapa.removeLayer(zonasLayerRef.current) } catch { /* noop */ } zonasLayerRef.current = null }
+    if (!mostrarZonas || !zonas?.length) return
+    const grupo = L.featureGroup()
+    zonas.forEach(z => {
+      const feat = z.area_geojson?.features?.find(f => f.properties?.tipo === 'zona') || z.area_geojson?.features?.[0]
+      if (!feat) return
+      L.geoJSON(feat, { style: { color: '#1f2937', weight: 2, dashArray: '5 4', fillColor: '#3b82f6', fillOpacity: 0.08 } })
+        .bindTooltip(`<b>${z.nombre}</b>`, { sticky: true }).addTo(grupo)
+    })
+    grupo.addTo(mapa); grupo.bringToBack()
+    zonasLayerRef.current = grupo
+  }, [L, listo, mostrarZonas, zonas])
 
   useEffect(() => () => {
     capasRef.current.forEach(lg => { try { if (instRef.current) instRef.current.removeLayer(lg) } catch {} })
@@ -146,6 +184,18 @@ export default function MapaSesiones({ sesiones, columnas, onCargar, loading, va
           <strong>{puntos.length}</strong> {etiquetaConUbicacion}
           {(sesiones||[]).length - puntos.length > 0 && <span style={{ color: 'var(--ink4)' }}>· {(sesiones||[]).length - puntos.length} {etiquetaSinUbicacion}</span>}
         </div>
+        {encuestaId && variant !== 'online' && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, cursor: 'pointer', paddingBottom: 2 }}>
+            <input type="checkbox" checked={mostrarZonas} onChange={e => setMostrarZonas(e.target.checked)} />
+            Polígonos de zonas{cargandoZonas ? ' (cargando…)' : zonas && !zonas.some(z => z.area_geojson) ? ' (sin polígonos)' : ''}
+          </label>
+        )}
+        {onRecargar && puntos.length > 0 && (
+          <button onClick={onRecargar} disabled={loading}
+            style={{ padding: '7px 14px', background: 'var(--paper)', color: 'var(--ink2)', border: '1.5px solid var(--border2)', borderRadius: 'var(--r)', fontSize: 12, fontWeight: 700, cursor: loading ? 'default' : 'pointer', opacity: loading ? 0.6 : 1, fontFamily: 'DM Sans' }}>
+            {loading ? 'Recargando…' : '🔄 Recargar puntos'}
+          </button>
+        )}
         {onCargar && puntos.length === 0 && !loading && (
           <button onClick={onCargar} style={{ padding: '7px 14px', background: 'var(--accent)', color: '#fff', border: 'none', borderRadius: 'var(--r)', fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'DM Sans' }}>
             Cargar mapa

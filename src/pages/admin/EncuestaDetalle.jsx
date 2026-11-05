@@ -334,7 +334,9 @@ function VistaResultados({ encuesta, preguntas, resumen, respuestas, encuestador
   const { equipo_id: fEquipo, encuestador_id: fEncuestador, fecha_desde: fDesde, fecha_hasta: fHasta } = filtros
   // Completadas vs no-respuesta en el mapa (mismo criterio que los reportes:
   // esCompletada con la pregunta de participación, respetando overrides).
-  const [estadoMapa, setEstadoMapa] = useState('todas') // todas | completadas | no_respuesta
+  // Por defecto solo positivas; los checks permiten sumar las negativas.
+  const [verPositivas, setVerPositivas] = useState(true)
+  const [verNegativas, setVerNegativas] = useState(false)
   const sesionesMapaBase = useMemo(
     () => filtrarSesionesMapa(sesionesGPS, { equipo_id: fEquipo, encuestador_id: fEncuestador, fecha_desde: fDesde, fecha_hasta: fHasta }, encuestadores, equipos),
     [sesionesGPS, fEquipo, fEncuestador, fDesde, fHasta, encuestadores, equipos]
@@ -344,7 +346,12 @@ function VistaResultados({ encuesta, preguntas, resumen, respuestas, encuestador
     const completadas = sesionesMapaBase.filter(f => esCompletada(f, pParticipa))
     return { todas: sesionesMapaBase, completadas, no_respuesta: sesionesMapaBase.filter(f => !completadas.includes(f)) }
   }, [sesionesMapaBase, preguntas, encuesta.id])
-  const sesionesMapa = conteoMapa[estadoMapa]
+  const sesionesMapa = useMemo(() => {
+    if (verPositivas && verNegativas) return conteoMapa.todas
+    if (verPositivas) return conteoMapa.completadas
+    if (verNegativas) return conteoMapa.no_respuesta
+    return []
+  }, [conteoMapa, verPositivas, verNegativas])
 
   const encuestadoresOrdenados = useMemo(() =>
     ordenarLista(encuestadoresFiltrados, sortEnc, (e, campo) =>
@@ -586,11 +593,12 @@ function VistaResultados({ encuesta, preguntas, resumen, respuestas, encuestador
       {vista === 'mapa' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {[['todas', 'Todas', 'var(--ink2)'], ['completadas', '✅ Completadas', 'var(--accent)'], ['no_respuesta', '🚫 No respuesta', 'var(--danger)']].map(([v, label, color]) => (
-            <button key={v} onClick={() => setEstadoMapa(v)}
-              style={{ padding: '5px 12px', borderRadius: 100, border: `1.5px solid ${estadoMapa === v ? color : 'var(--border2)'}`, background: estadoMapa === v ? 'var(--surface)' : 'var(--paper)', color: estadoMapa === v ? color : 'var(--ink3)', fontSize: 12, fontWeight: estadoMapa === v ? 700 : 400, cursor: 'pointer', fontFamily: 'DM Sans' }}>
-              {label} <span style={{ fontFamily: 'var(--font-num)' }}>({conteoMapa[v].length})</span>
-            </button>
+          {[['pos', '✅ Positivas', 'var(--accent)', verPositivas, setVerPositivas, conteoMapa.completadas.length],
+            ['neg', '🚫 Negativas', 'var(--danger)', verNegativas, setVerNegativas, conteoMapa.no_respuesta.length]].map(([k, label, color, on, set, n]) => (
+            <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 12px', borderRadius: 100, border: `1.5px solid ${on ? color : 'var(--border2)'}`, background: on ? 'var(--surface)' : 'var(--paper)', color: on ? color : 'var(--ink3)', fontSize: 12, fontWeight: on ? 700 : 400, cursor: 'pointer', fontFamily: 'DM Sans' }}>
+              <input type="checkbox" checked={on} onChange={e => set(e.target.checked)} />
+              {label} <span style={{ fontFamily: 'var(--font-num)' }}>({n})</span>
+            </label>
           ))}
         </div>
         <MapaSesiones
@@ -599,6 +607,8 @@ function VistaResultados({ encuesta, preguntas, resumen, respuestas, encuestador
           // Una vez cargadas, un filtro sin resultados no debe volver a ofrecer "Cargar mapa".
           onCargar={sesionesGPS?.length ? null : onCargarMapa}
           loading={loadingGPS}
+          encuestaId={encuesta.id}
+          onRecargar={onCargarMapa}
         />
         </div>
       )}
