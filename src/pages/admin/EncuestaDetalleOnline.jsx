@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { crearRefrescoSuave } from '../../lib/refrescoSuave'
 import { useAuth } from '../../hooks/useAuth'
 import { Topbar } from '../../components/layout'
 import { Spinner } from '../../components/ui'
@@ -119,8 +120,6 @@ export default function EncuestaDetalleOnline() {
   // respuestas nuevas sin pisar lo que el admin está mirando.
   useEffect(() => {
     if (!id || !perfil?.organizacion_id) return
-    let debounce = null
-
     async function revisarNuevos() {
       try {
         const { data } = await supabase.rpc('get_encuesta_full', {
@@ -136,16 +135,16 @@ export default function EncuestaDetalleOnline() {
       } catch (e) { console.error('[realtime online]', e) }
     }
 
+    // Máximo una revisión cada 30 s y nunca con la pestaña oculta
+    const refresco = crearRefrescoSuave(revisarNuevos, { minMs: 30_000 })
+
     const channel = supabase
       .channel(`encuesta-online-live-${id}`)
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sesiones_respuesta' }, () => {
-        if (debounce) clearTimeout(debounce)
-        debounce = setTimeout(revisarNuevos, 800)
-      })
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sesiones_respuesta', filter: `encuesta_id=eq.${id}` }, () => refresco.disparar())
       .subscribe()
 
-    const interval = setInterval(revisarNuevos, 20_000)
-    return () => { if (debounce) clearTimeout(debounce); clearInterval(interval); supabase.removeChannel(channel) }
+    const interval = setInterval(refresco.disparar, 120_000)
+    return () => { refresco.cancelar(); clearInterval(interval); supabase.removeChannel(channel) }
   }, [id, perfil?.organizacion_id])
 
   function aplicarNuevos() {

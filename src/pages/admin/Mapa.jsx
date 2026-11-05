@@ -26,6 +26,12 @@ function iconEncuestador(nombre, activo) {
 }
 
 // Encuestador "activo" si actualizó en los últimos 5 minutos
+// Minutos desde un timestamp. Vive fuera del componente: leer el reloj es
+// intencional (mostrar "hace N min") y no debe contarse como render impuro.
+function minutosDesde(ts) {
+  return ts ? Math.floor((Date.now() - new Date(ts).getTime()) / 60000) : null
+}
+
 function esActivo(actualizado_en) {
   if (!actualizado_en) return false
   return (Date.now() - new Date(actualizado_en).getTime()) < 5 * 60 * 1000
@@ -33,6 +39,7 @@ function esActivo(actualizado_en) {
 
 export default function Mapa() {
   const { perfil } = useAuth()
+  const orgId = perfil?.organizacion_id
   const mapRef    = useRef(null)
   const mapInst   = useRef(null)
   const Lref      = useRef(null)
@@ -41,17 +48,18 @@ export default function Mapa() {
 
   const [listo,         setListo]         = useState(false)
   const [encuestadores, setEncuestadores] = useState([]) // [{ encuestador_id, nombre, lat, lng, actualizado_en }]
+  const nombresRef = useRef(new Map()) // encuestador_id -> nombre (caché)
   const idsPermitidosRef = useRef(new Set()) // encuestadores de equipos con encuesta publicada
 
   // IDs de encuestadores que pertenecen a un equipo asignado a una encuesta
   // en curso (estado_produccion = 'publicada'). Evita mostrar encuestadores
   // de operativos ya terminados que quedaron con ubicación cacheada.
   const cargarIdsPermitidos = useCallback(async () => {
-    if (!perfil?.organizacion_id) return new Set()
+    if (!orgId) return new Set()
     const { data: encs } = await supabase
       .from('encuestas')
       .select('id')
-      .eq('organizacion_id', perfil.organizacion_id)
+      .eq('organizacion_id', orgId)
       .eq('estado_produccion', 'publicada')
     const encuestaIds = (encs || []).map(e => e.id)
     if (!encuestaIds.length) return new Set()
@@ -68,11 +76,11 @@ export default function Mapa() {
       .select('encuestador_id')
       .in('equipo_id', equipoIds)
     return new Set((miembros || []).map(m => m.encuestador_id))
-  }, [perfil?.organizacion_id])
+  }, [orgId])
 
   // Cargar nombres de encuestadores de los equipos con encuesta en curso
   const loadNombres = useCallback(async () => {
-    if (!perfil?.organizacion_id) return {}
+    if (!orgId) return {}
     const idsPermitidos = await cargarIdsPermitidos()
     idsPermitidosRef.current = idsPermitidos
     if (!idsPermitidos.size) return {}
@@ -80,7 +88,7 @@ export default function Mapa() {
     const { data } = await supabase
       .from('ubicaciones_encuestadores')
       .select('encuestador_id, lat, lng, actualizado_en, perfiles(nombre_completo)')
-      .eq('organizacion_id', perfil.organizacion_id)
+      .eq('organizacion_id', orgId)
       .in('encuestador_id', [...idsPermitidos])
     if (!data) return {}
     const map = {}
@@ -94,7 +102,30 @@ export default function Mapa() {
       }
     })
     return map
-  }, [perfil?.organizacion_id, cargarIdsPermitidos])
+  }, [orgId, cargarIdsPermitidos])
+
+  function agregarOActualizarMarker(L, map, u) {
+    const activo = esActivo(u.actualizado_en)
+    const iconOpts = iconEncuestador(u.nombre, activo)
+    const icon = L.divIcon(iconOpts)
+    const existing = markersRef.current[u.encuestador_id]
+    if (existing) {
+      existing.setLatLng([u.lat, u.lng])
+      existing.setIcon(icon)
+      existing.setTooltipContent(tooltipContent(u))
+    } else {
+      const marker = L.marker([u.lat, u.lng], { icon })
+        .bindTooltip(tooltipContent(u), { direction: 'top', offset: [0, -20], className: 'leaflet-tooltip-enc' })
+        .addTo(map)
+      markersRef.current[u.encuestador_id] = marker
+    }
+  }
+
+  function tooltipContent(u) {
+    const mins = minutosDesde(u.actualizado_en)
+    const cuando = mins === null ? '' : mins < 1 ? 'ahora mismo' : `hace ${mins} min`
+    return `<div style="font-family:DM Sans;font-size:12px;font-weight:600">${u.nombre}<br><span style="font-weight:400;color:#64748b">${cuando}</span></div>`
+  }
 
   // Inicializar mapa
   useEffect(() => {
@@ -121,6 +152,7 @@ export default function Mapa() {
       const nombresMap = await loadNombres()
       if (!mounted) return
       setEncuestadores(Object.values(nombresMap))
+      Object.values(nombresMap).forEach(u => nombresRef.current.set(u.encuestador_id, u.nombre))
       Object.values(nombresMap).forEach(u => {
         if (u.lat && u.lng) agregarOActualizarMarker(L, map, u)
       })
@@ -136,7 +168,7 @@ export default function Mapa() {
 
   // Suscripción realtime
   useEffect(() => {
-    if (!perfil?.organizacion_id) return
+    if (!orgId) return
 
     const channel = supabase
       .channel('ubicaciones-live')
@@ -146,15 +178,17 @@ export default function Mapa() {
           event: '*',
           schema: 'public',
           table: 'ubicaciones_encuestadores',
-          filter: `organizacion_id=eq.${perfil.organizacion_id}`,
+          filter: `organizacion_id=eq.${orgId}`,
         },
         async (payload) => {
           const u = payload.new
           if (!u?.encuestador_id || !u.lat || !u.lng) return
           if (!idsPermitidosRef.current.has(u.encuestador_id)) return
 
-          // Buscar nombre si no lo tenemos
-          let nombre = encuestadores.find(e => e.encuestador_id === u.encuestador_id)?.nombre
+          // Nombre en caché: antes se consultaba `perfiles` por CADA ubicación
+          // recibida (una por encuestador cada ~10 s) porque `encuestadores`
+          // en este closure siempre estaba vacío.
+          let nombre = nombresRef.current.get(u.encuestador_id)
           if (!nombre) {
             const { data } = await supabase
               .from('perfiles')
@@ -162,6 +196,7 @@ export default function Mapa() {
               .eq('id', u.encuestador_id)
               .single()
             nombre = data?.nombre_completo || 'Encuestador'
+            nombresRef.current.set(u.encuestador_id, nombre)
           }
 
           const encuestador = { ...u, nombre }
@@ -185,32 +220,7 @@ export default function Mapa() {
 
     channelRef.current = channel
     return () => { supabase.removeChannel(channel) }
-  }, [perfil?.organizacion_id])
-
-  function agregarOActualizarMarker(L, map, u) {
-    const activo = esActivo(u.actualizado_en)
-    const iconOpts = iconEncuestador(u.nombre, activo)
-    const icon = L.divIcon(iconOpts)
-    const existing = markersRef.current[u.encuestador_id]
-    if (existing) {
-      existing.setLatLng([u.lat, u.lng])
-      existing.setIcon(icon)
-      existing.setTooltipContent(tooltipContent(u))
-    } else {
-      const marker = L.marker([u.lat, u.lng], { icon })
-        .bindTooltip(tooltipContent(u), { direction: 'top', offset: [0, -20], className: 'leaflet-tooltip-enc' })
-        .addTo(map)
-      markersRef.current[u.encuestador_id] = marker
-    }
-  }
-
-  function tooltipContent(u) {
-    const mins = u.actualizado_en
-      ? Math.floor((Date.now() - new Date(u.actualizado_en).getTime()) / 60000)
-      : null
-    const cuando = mins === null ? '' : mins < 1 ? 'ahora mismo' : `hace ${mins} min`
-    return `<div style="font-family:DM Sans;font-size:12px;font-weight:600">${u.nombre}<br><span style="font-weight:400;color:#64748b">${cuando}</span></div>`
-  }
+  }, [orgId])
 
   const activos  = encuestadores.filter(e => esActivo(e.actualizado_en))
   const inactivos = encuestadores.filter(e => !esActivo(e.actualizado_en))
@@ -258,9 +268,7 @@ export default function Mapa() {
                 .sort((a, b) => (esActivo(b.actualizado_en) ? 1 : 0) - (esActivo(a.actualizado_en) ? 1 : 0))
                 .map(u => {
                   const activo = esActivo(u.actualizado_en)
-                  const mins = u.actualizado_en
-                    ? Math.floor((Date.now() - new Date(u.actualizado_en).getTime()) / 60000)
-                    : null
+                  const mins = minutosDesde(u.actualizado_en)
                   return (
                     <div key={u.encuestador_id}
                       onClick={() => {

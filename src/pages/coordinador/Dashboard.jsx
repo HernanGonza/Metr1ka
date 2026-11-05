@@ -12,6 +12,12 @@ async function initMapLibs() {
   await import('leaflet/dist/leaflet.css')
   return L
 }
+// Minutos desde un timestamp. Vive fuera del componente: leer el reloj es
+// intencional (mostrar "hace N min") y no debe contarse como render impuro.
+function minutosDesde(ts) {
+  return ts ? Math.floor((Date.now() - new Date(ts).getTime()) / 60000) : null
+}
+
 function esActivo(ts) {
   if (!ts) return false
   return (Date.now() - new Date(ts).getTime()) < 5 * 60 * 1000
@@ -56,6 +62,11 @@ function MapaEquipo({ equipoId, orgId }) {
   const Lref      = useRef(null)
   const markersRef = useRef({})
   const channelRef = useRef(null)
+  // Cachés para el realtime: antes, por CADA ubicación recibida de cualquier
+  // encuestador de la organización, se hacían 1-2 consultas (¿es del equipo?
+  // ¿cómo se llama?). Ahora se consulta una sola vez por encuestador.
+  const miembrosRef = useRef(new Map())  // encuestador_id -> boolean (¿es del equipo?)
+  const nombresRef  = useRef(new Map())  // encuestador_id -> nombre
   const [encuestadores, setEncuestadores] = useState([])
   const [listo, setListo] = useState(false)
 
@@ -69,6 +80,7 @@ function MapaEquipo({ equipoId, orgId }) {
       .eq('equipo_id', equipoId)
     if (!miembros?.length) return {}
     const ids = miembros.map(m => m.encuestador_id)
+    ids.forEach(i => miembrosRef.current.set(i, true))
 
     const { data: ubs } = await supabase
       .from('ubicaciones_encuestadores')
@@ -82,6 +94,7 @@ function MapaEquipo({ equipoId, orgId }) {
         lat: u.lat, lng: u.lng,
         actualizado_en: u.actualizado_en,
       }
+      nombresRef.current.set(u.encuestador_id, map[u.encuestador_id].nombre)
     })
     return map
   }, [equipoId, orgId])
@@ -89,8 +102,7 @@ function MapaEquipo({ equipoId, orgId }) {
   function agregarOActualizar(L, map, u) {
     const activo = esActivo(u.actualizado_en)
     const icon = L.divIcon(iconEnc(u.nombre, activo))
-    const mins = u.actualizado_en
-      ? Math.floor((Date.now() - new Date(u.actualizado_en).getTime()) / 60000) : null
+    const mins = minutosDesde(u.actualizado_en)
     const cuando = mins === null ? '' : mins < 1 ? 'Ahora mismo' : `Hace ${mins} min`
     const tooltip = `<div style="font-family:DM Sans;font-size:12px;font-weight:600">
       ${u.nombre}<br><span style="font-weight:400;color:#64748b">${cuando}</span></div>`
@@ -157,19 +169,25 @@ function MapaEquipo({ equipoId, orgId }) {
       }, async (payload) => {
         const u = payload.new
         if (!u?.encuestador_id || !u.lat || !u.lng) return
-        // Verificar que pertenece al equipo
-        const { data: chk } = await supabase
-          .from('equipo_encuestadores')
-          .select('encuestador_id')
-          .eq('equipo_id', equipoId)
-          .eq('encuestador_id', u.encuestador_id)
-          .maybeSingle()
-        if (!chk) return
+        // ¿Pertenece al equipo? (una sola consulta por encuestador, en caché)
+        let esMiembro = miembrosRef.current.get(u.encuestador_id)
+        if (esMiembro === undefined) {
+          const { data: chk } = await supabase
+            .from('equipo_encuestadores')
+            .select('encuestador_id')
+            .eq('equipo_id', equipoId)
+            .eq('encuestador_id', u.encuestador_id)
+            .maybeSingle()
+          esMiembro = !!chk
+          miembrosRef.current.set(u.encuestador_id, esMiembro)
+        }
+        if (!esMiembro) return
 
-        let nombre = encuestadores.find(e => e.encuestador_id === u.encuestador_id)?.nombre
+        let nombre = nombresRef.current.get(u.encuestador_id)
         if (!nombre) {
           const { data: p } = await supabase.from('perfiles').select('nombre_completo').eq('id', u.encuestador_id).single()
           nombre = p?.nombre_completo || 'Encuestador'
+          nombresRef.current.set(u.encuestador_id, nombre)
         }
         const enc = { ...u, nombre }
         setEncuestadores(prev => {
@@ -225,8 +243,7 @@ function MapaEquipo({ equipoId, orgId }) {
           ) : (
             [...activos, ...inactivos].map(u => {
               const activo = esActivo(u.actualizado_en)
-              const mins = u.actualizado_en
-                ? Math.floor((Date.now() - new Date(u.actualizado_en).getTime()) / 60000) : null
+              const mins = minutosDesde(u.actualizado_en)
               return (
                 <div key={u.encuestador_id}
                   onClick={() => {

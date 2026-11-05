@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { crearRefrescoSuave } from '../../lib/refrescoSuave'
 import { useAuth } from '../../hooks/useAuth'
 import { Topbar } from '../../components/layout'
 import { Spinner } from '../../components/ui'
@@ -97,6 +98,37 @@ function EncuestadorRow({ enc, rank }) {
   )
 }
 
+// Pide los 4 datos del dashboard y los devuelve ya armados (sin tocar estado).
+async function cargarDatosDashboard(orgId) {
+  const out = {}
+  try {
+    const [kpisRes, encRes, diasRes, topRes] = await Promise.all([
+      supabase.rpc('get_dashboard_kpis',         { p_org_id: orgId }),
+      supabase.rpc('get_encuestas_con_sesiones',  { p_org_id: orgId }),
+      supabase.rpc('get_sesiones_por_dia',        { p_org_id: orgId, p_dias: 7 }),
+      supabase.rpc('get_top_encuestadores',       { p_org_id: orgId, p_dias: 7, p_limit: 6 }),
+    ])
+    if (kpisRes.data) out.kpis = kpisRes.data
+    if (encRes.data)  out.encuestas = encRes.data
+    if (topRes.data)  out.topEnc = topRes.data
+    if (diasRes.data) {
+      // Rellenar los 7 días aunque no haya datos
+      const map = {}
+      diasRes.data.forEach(d => { map[d.dia] = parseInt(d.total) })
+      const dias = []
+      const hoyIso = new Date().toISOString().slice(0, 10)
+      for (let k = 6; k >= 0; k--) {
+        const d = new Date(); d.setDate(d.getDate() - k)
+        const iso = d.toISOString().slice(0, 10)
+        dias.push({ label: d.toLocaleDateString('es-AR', { weekday: 'short' }), value: map[iso] || 0 })
+      }
+      out.hoy = map[hoyIso] || 0
+      out.porDia = dias
+    }
+  } catch (e) { console.error(e) }
+  return out
+}
+
 export default function Dashboard() {
   const { perfil } = useAuth()
   const navigate   = useNavigate()
@@ -109,13 +141,10 @@ export default function Dashboard() {
   const [topEnc,    setTopEnc]    = useState([])
   const [hoy,       setHoy]       = useState(0)
 
-  useEffect(() => { if (orgId) fetchAll() }, [orgId])
 
   // Realtime — actualizar contadores sin mostrar spinner de carga
   useEffect(() => {
     if (!orgId) return
-
-    let debounce = null
 
     async function actualizarSilencioso() {
       // Sin setLoading(true) — actualiza en background sin parpadear
@@ -145,61 +174,45 @@ export default function Dashboard() {
       } catch (e) { console.error('[realtime dashboard]', e) }
     }
 
+    // Máximo una actualización cada 30 s y nunca con la pestaña oculta
+    const refresco = crearRefrescoSuave(actualizarSilencioso, { minMs: 30_000 })
+
     const channel = supabase
       .channel(`dashboard-live-${orgId}`)
       .on('postgres_changes', {
         event: 'INSERT',
         schema: 'public',
         table: 'sesiones_respuesta',
-      }, () => {
-        if (debounce) clearTimeout(debounce)
-        debounce = setTimeout(actualizarSilencioso, 800)
-      })
+      }, () => refresco.disparar())
       .subscribe((status) => {
         console.log('[realtime dashboard]', status)
       })
 
-    // Polling cada 20s sin spinner
-    const interval = setInterval(actualizarSilencioso, 20_000)
+    // Polling cada 2 min como respaldo, sin spinner
+    const interval = setInterval(refresco.disparar, 120_000)
 
     return () => {
-      if (debounce) clearTimeout(debounce)
+      refresco.cancelar()
       clearInterval(interval)
       supabase.removeChannel(channel)
     }
   }, [orgId])
 
-  async function fetchAll() {
-    setLoading(true)
-    try {
-      const [kpisRes, encRes, diasRes, topRes] = await Promise.all([
-        supabase.rpc('get_dashboard_kpis',         { p_org_id: orgId }),
-        supabase.rpc('get_encuestas_con_sesiones',  { p_org_id: orgId }),
-        supabase.rpc('get_sesiones_por_dia',        { p_org_id: orgId, p_dias: 7 }),
-        supabase.rpc('get_top_encuestadores',       { p_org_id: orgId, p_dias: 7, p_limit: 6 }),
-      ])
-
-      if (kpisRes.data)  setKpis(kpisRes.data)
-      if (encRes.data)   setEncuestas(encRes.data)
-      if (topRes.data)   setTopEnc(topRes.data)
-
-      if (diasRes.data) {
-        // Rellenar los 7 días aunque no haya datos
-        const map = {}
-        diasRes.data.forEach(d => { map[d.dia] = parseInt(d.total) })
-        const dias = []
-        const hoyIso = new Date().toISOString().slice(0, 10)
-        for (let i = 6; i >= 0; i--) {
-          const d = new Date(); d.setDate(d.getDate() - i)
-          const iso = d.toISOString().slice(0, 10)
-          dias.push({ label: d.toLocaleDateString('es-AR', { weekday: 'short' }), value: map[iso] || 0 })
-        }
-        setHoy(map[hoyIso] || 0)
-        setPorDia(dias)
-      }
-    } catch (e) { console.error(e) }
-    setLoading(false)
-  }
+  // Carga inicial: la función pide los datos y devuelve el resultado; los setState
+  // se hacen recién en el `.then` (no de forma síncrona dentro del efecto).
+  useEffect(() => {
+    if (!orgId) return
+    let cancelado = false
+    cargarDatosDashboard(orgId).then(d => {
+      if (cancelado) return
+      if (d.kpis)       setKpis(d.kpis)
+      if (d.encuestas)  setEncuestas(d.encuestas)
+      if (d.topEnc)     setTopEnc(d.topEnc)
+      if (d.porDia)     { setHoy(d.hoy); setPorDia(d.porDia) }
+      setLoading(false)
+    })
+    return () => { cancelado = true }
+  }, [orgId])
 
   const encPublicadas   = encuestas.filter(e => e.estado_produccion === 'publicada')
   const encEnProduccion = encuestas.filter(e => ['pendiente', 'en_proceso', 'para_revisar'].includes(e.estado_produccion))

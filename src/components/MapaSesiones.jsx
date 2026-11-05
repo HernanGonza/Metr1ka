@@ -88,7 +88,7 @@ export default function MapaSesiones({ sesiones, columnas, onCargar, loading, va
 
   useEffect(() => {
     const mapa = instRef.current; if (!mapa) return
-    capasRef.current.forEach(lg => { try { mapa.removeLayer(lg) } catch {} })
+    capasRef.current.forEach(lg => { try { mapa.removeLayer(lg) } catch { /* noop */ } })
     capasRef.current = []
     const puntos = (sesiones||[]).filter(s => s.lat && s.lng)
     if (!puntos.length) return
@@ -156,7 +156,7 @@ export default function MapaSesiones({ sesiones, columnas, onCargar, loading, va
   }, [L, listo, mostrarZonas, zonas])
 
   useEffect(() => () => {
-    capasRef.current.forEach(lg => { try { if (instRef.current) instRef.current.removeLayer(lg) } catch {} })
+    capasRef.current.forEach(lg => { try { if (instRef.current) instRef.current.removeLayer(lg) } catch { /* noop */ } })
     if (instRef.current) { instRef.current.remove(); instRef.current = null }
   }, [])
 

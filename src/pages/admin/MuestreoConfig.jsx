@@ -8,8 +8,8 @@ import {
 } from "react";
 import { supabase } from "../../lib/supabase";
 import { Spinner, ConfirmDialog } from "../../components/ui";
-import { puntoInicioAleatorio } from "./MapaManzanas";
 import { descargarKMZZonas } from "../../lib/kmzZonas";
+import { validarGeojsonZona } from "../../lib/validarZona";
 
 const CONFIG_DEFAULT = {
   intervalo_salto: 2,
@@ -64,14 +64,6 @@ async function fetchManzanasCatastro(bounds) {
     JSON.stringify(features[0]?.properties),
   );
   return features;
-}
-
-async function fetchParcelasCatastro(bounds) {
-  try {
-    return await fetchCatastro(bounds, "mapa:parcela_urbana");
-  } catch {
-    return [];
-  }
 }
 
 function getExteriorRing(geom) {
@@ -158,7 +150,7 @@ function MapaCompleto({ zonas, fullSize = false }) {
         if (!(l instanceof L.TileLayer)) {
           try {
             instRef.current.removeLayer(l);
-          } catch {}
+          } catch { /* noop */ }
         }
       });
 
@@ -279,12 +271,10 @@ function MapaCompleto({ zonas, fullSize = false }) {
 // ════════════════════════════════════════════════
 const MapaZona = forwardRef(function MapaZona(
   {
-    encuestaId,
     zonaActual,
     manzanasSeleccionadas,
     onZonaChange,
     onManzanasChange,
-    sinManzanas = false,
     colorZona = "#1a472a",
     todasLasZonas = [],
     zonaActivaId = null,
@@ -310,7 +300,9 @@ const MapaZona = forwardRef(function MapaZona(
   const [loading, setLoading] = useState(false);
   const [errorMap, setErrorMap] = useState("");
   const [nManz, setNManz] = useState(0);
-  const [nSel, setNSel] = useState(selRef.current.size);
+  const [nSel, setNSel] = useState(
+    () => new Set(manzanasSeleccionadas?.map((f) => f.properties?.gid || f.id) || []).size,
+  );
 
   // Capa de pins de encuestadores asignados
   const pinsEncRef = useRef(null);
@@ -416,142 +408,6 @@ const MapaZona = forwardRef(function MapaZona(
     },
   }));
 
-  useEffect(() => {
-    let mounted = true;
-    async function setup() {
-      if (!mapRef.current || mapInst.current) return;
-      const L = await initMapLibs();
-      if (!mounted) return;
-      Lref.current = L;
-
-      const map = L.map(mapRef.current, {
-        center: [-27.3671, -55.8974],
-        zoom: 13,
-        preferCanvas: true,
-      });
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "© OpenStreetMap",
-        maxZoom: 19,
-      }).addTo(map);
-
-      map.pm.setLang("es");
-      map.pm.setGlobalOptions({
-        snappable: true,
-        allowSelfIntersection: false,
-        pathOptions: {
-          color: "#1a472a",
-          fillColor: "#1a472a",
-          fillOpacity: 0.1,
-          weight: 2,
-        },
-      });
-      map.pm.removeControls({
-        drawMarker: true,
-        drawCircle: true,
-        drawRectangle: true,
-        drawPolyline: true,
-        drawCircleMarker: true,
-        cutPolygon: true,
-        editMode: true,
-        dragMode: true,
-        removalMode: true,
-        rotateMode: true,
-      });
-
-      if (zonaActual?.features) {
-        const zonaFeat = zonaActual.features.find(
-          (f) => f.properties?.tipo === "zona",
-        );
-        const manzFeat = zonaActual.features.filter(
-          (f) => f.properties?.tipo === "manzana",
-        );
-        if (zonaFeat) {
-          const zl = L.geoJSON(zonaFeat, {
-            style: {
-              color: "#1a472a",
-              fillColor: "#1a472a",
-              fillOpacity: 0.08,
-              weight: 2,
-              dashArray: "8,5",
-            },
-          }).addTo(map);
-          zonaRef.current = zl.getLayers()[0];
-          map.fitBounds(zl.getBounds(), { padding: [30, 30] });
-          _activarDragEnZona(zonaRef.current, L, map);
-        }
-        if (manzFeat.length > 0) {
-          const idsSel = new Set(
-            manzFeat
-              .filter((f) => f.properties?.seleccionada === true)
-              .map((f) => f.properties?.gid ?? f.properties?.id)
-              .filter((id) => id !== undefined),
-          );
-          manzFeatRef.current = manzFeat;
-          selRef.current = idsSel;
-          setNSel(idsSel.size);
-          renderManzanas(L, map, manzFeat, idsSel);
-          setNManz(manzFeat.length);
-
-          // Las parcelas se guardan por la edge function guardar-parcelas, no hace falta fetchear aquí
-        }
-      }
-
-      map.on("pm:create", async (e) => {
-        if (!mounted) return;
-        if (zonaRef.current && map.hasLayer(zonaRef.current))
-          map.removeLayer(zonaRef.current);
-        if (manzGrpRef.current) {
-          try {
-            manzGrpRef.current.eachLayer((l) => {
-              if (l?.pm) l.pm.disable();
-            });
-          } catch {}
-          map.removeLayer(manzGrpRef.current);
-          manzGrpRef.current = null;
-        }
-        e.layer.setStyle({
-          color: "#1a472a",
-          fillColor: "#1a472a",
-          fillOpacity: 0.08,
-          weight: 2,
-          dashArray: "8,5",
-        });
-        zonaRef.current = e.layer;
-        selRef.current = new Set();
-        setNSel(0);
-        setNManz(0);
-        manzFeatRef.current = [];
-        parcelaRef.current = [];
-        _activarDragEnZona(e.layer, L, map);
-        setModo("idle");
-        await cargarManzanasAuto(L, map, e.layer);
-      });
-      map.on("pm:drawend", () => {
-        if (mounted) setModo("idle");
-      });
-      map.on("pm:actioncancel", () => {
-        if (mounted) setModo("idle");
-      });
-
-      mapInst.current = map;
-      setListo(true);
-      setTimeout(() => {
-        if (mounted && mapInst.current) mapInst.current.invalidateSize();
-      }, 100);
-    }
-    setup();
-    return () => {
-      mounted = false;
-      if (dragTimerRef.current) clearTimeout(dragTimerRef.current);
-      if (mapInst.current) {
-        mapInst.current.off();
-        mapInst.current.remove();
-        mapInst.current = null;
-      }
-      zonaRef.current = null;
-      manzGrpRef.current = null;
-    };
-  }, []);
 
   // ── Capa de encuestadores: un marcador por encuestador en el centroide de su zona ──
   useEffect(() => {
@@ -563,7 +419,7 @@ const MapaZona = forwardRef(function MapaZona(
     if (encGrpRef.current) {
       try {
         map.removeLayer(encGrpRef.current);
-      } catch {}
+      } catch { /* noop */ }
     }
     encGrpRef.current = null;
 
@@ -584,7 +440,7 @@ const MapaZona = forwardRef(function MapaZona(
           lat = coords.reduce((s, c) => s + c[1], 0) / coords.length;
           lng = coords.reduce((s, c) => s + c[0], 0) / coords.length;
         }
-      } catch {}
+      } catch { /* noop */ }
       if (!lat || !lng) return;
 
       zona.encuestadores.forEach((nombre, i) => {
@@ -631,7 +487,7 @@ const MapaZona = forwardRef(function MapaZona(
     if (ctxGrpRef.current) {
       try {
         map.removeLayer(ctxGrpRef.current);
-      } catch {}
+      } catch { /* noop */ }
       ctxGrpRef.current = null;
     }
     const grp = L.layerGroup().addTo(map);
@@ -666,7 +522,7 @@ const MapaZona = forwardRef(function MapaZona(
             html: `<div style="transform:translate(-50%,-50%);background:${zona.color};color:#fff;border-radius:100px;padding:2px 8px;font-size:10px;font-weight:700;font-family:DM Sans,sans-serif;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,.35);border:1.5px solid #fff;display:inline-block">${String(zona.nombre).replace(/</g, "&lt;")}</div>`,
           }),
         }).addTo(grp);
-      } catch {}
+      } catch { /* noop */ }
     });
   }, [ctxKey, listo]);
 
@@ -689,7 +545,7 @@ const MapaZona = forwardRef(function MapaZona(
         manzGrpRef.current.eachLayer((l) => {
           if (l?.pm) l.pm.disable();
         });
-      } catch {}
+      } catch { /* noop */ }
       map.removeLayer(manzGrpRef.current);
       manzGrpRef.current = null;
     }
@@ -860,7 +716,7 @@ const MapaZona = forwardRef(function MapaZona(
         manzGrpRef.current.eachLayer((l) => {
           if (l?.pm) l.pm.disable();
         });
-      } catch {}
+      } catch { /* noop */ }
       mapInst.current.removeLayer(manzGrpRef.current);
       manzGrpRef.current = null;
     }
@@ -911,9 +767,149 @@ const MapaZona = forwardRef(function MapaZona(
     await cargarManzanasAuto(Lref.current, mapInst.current, zonaRef.current);
   }
 
-  const tieneZona =
-    !!zonaRef.current ||
-    !!zonaActual?.features?.find((f) => f.properties?.tipo === "zona");
+  // Lectura de ref en render a propósito: zonaRef lo asigna el mapa de Leaflet
+  // (fuera de React) y este valor solo decide qué botones mostrar en el próximo
+  // render que provoca cualquier setState del modo/carga.
+  // eslint-disable-next-line react-hooks/refs
+  const tieneZona = !!zonaRef.current || !!zonaActual?.features?.find((f) => f.properties?.tipo === "zona");
+  // Inicialización del mapa: va después de las funciones auxiliares que usa.
+  useEffect(() => {
+    let mounted = true;
+    async function setup() {
+      if (!mapRef.current || mapInst.current) return;
+      const L = await initMapLibs();
+      if (!mounted) return;
+      Lref.current = L;
+
+      const map = L.map(mapRef.current, {
+        center: [-27.3671, -55.8974],
+        zoom: 13,
+        preferCanvas: true,
+      });
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "© OpenStreetMap",
+        maxZoom: 19,
+      }).addTo(map);
+
+      map.pm.setLang("es");
+      map.pm.setGlobalOptions({
+        snappable: true,
+        allowSelfIntersection: false,
+        pathOptions: {
+          color: "#1a472a",
+          fillColor: "#1a472a",
+          fillOpacity: 0.1,
+          weight: 2,
+        },
+      });
+      map.pm.removeControls({
+        drawMarker: true,
+        drawCircle: true,
+        drawRectangle: true,
+        drawPolyline: true,
+        drawCircleMarker: true,
+        cutPolygon: true,
+        editMode: true,
+        dragMode: true,
+        removalMode: true,
+        rotateMode: true,
+      });
+
+      if (zonaActual?.features) {
+        const zonaFeat = zonaActual.features.find(
+          (f) => f.properties?.tipo === "zona",
+        );
+        const manzFeat = zonaActual.features.filter(
+          (f) => f.properties?.tipo === "manzana",
+        );
+        if (zonaFeat) {
+          const zl = L.geoJSON(zonaFeat, {
+            style: {
+              color: "#1a472a",
+              fillColor: "#1a472a",
+              fillOpacity: 0.08,
+              weight: 2,
+              dashArray: "8,5",
+            },
+          }).addTo(map);
+          zonaRef.current = zl.getLayers()[0];
+          map.fitBounds(zl.getBounds(), { padding: [30, 30] });
+          _activarDragEnZona(zonaRef.current, L, map);
+        }
+        if (manzFeat.length > 0) {
+          const idsSel = new Set(
+            manzFeat
+              .filter((f) => f.properties?.seleccionada === true)
+              .map((f) => f.properties?.gid ?? f.properties?.id)
+              .filter((id) => id !== undefined),
+          );
+          manzFeatRef.current = manzFeat;
+          selRef.current = idsSel;
+          setNSel(idsSel.size);
+          renderManzanas(L, map, manzFeat, idsSel);
+          setNManz(manzFeat.length);
+
+          // Las parcelas se guardan por la edge function guardar-parcelas, no hace falta fetchear aquí
+        }
+      }
+
+      map.on("pm:create", async (e) => {
+        if (!mounted) return;
+        if (zonaRef.current && map.hasLayer(zonaRef.current))
+          map.removeLayer(zonaRef.current);
+        if (manzGrpRef.current) {
+          try {
+            manzGrpRef.current.eachLayer((l) => {
+              if (l?.pm) l.pm.disable();
+            });
+          } catch { /* noop */ }
+          map.removeLayer(manzGrpRef.current);
+          manzGrpRef.current = null;
+        }
+        e.layer.setStyle({
+          color: "#1a472a",
+          fillColor: "#1a472a",
+          fillOpacity: 0.08,
+          weight: 2,
+          dashArray: "8,5",
+        });
+        zonaRef.current = e.layer;
+        selRef.current = new Set();
+        setNSel(0);
+        setNManz(0);
+        manzFeatRef.current = [];
+        parcelaRef.current = [];
+        _activarDragEnZona(e.layer, L, map);
+        setModo("idle");
+        await cargarManzanasAuto(L, map, e.layer);
+      });
+      map.on("pm:drawend", () => {
+        if (mounted) setModo("idle");
+      });
+      map.on("pm:actioncancel", () => {
+        if (mounted) setModo("idle");
+      });
+
+      mapInst.current = map;
+      setListo(true);
+      setTimeout(() => {
+        if (mounted && mapInst.current) mapInst.current.invalidateSize();
+      }, 100);
+    }
+    setup();
+    return () => {
+      mounted = false;
+      if (dragTimerRef.current) clearTimeout(dragTimerRef.current);
+      if (mapInst.current) {
+        mapInst.current.off();
+        mapInst.current.remove();
+        mapInst.current = null;
+      }
+      zonaRef.current = null;
+      manzGrpRef.current = null;
+    };
+  }, []);
+
   const todasSel = nManz > 0 && nSel === nManz;
 
   const btnT = (active, danger = false) => ({
@@ -1613,6 +1609,46 @@ function PanelConfig({ config, onChange, organizacionId }) {
 // MODAL UNIFICADO: ZONAS POR EQUIPO + MUESTREO
 // Nueva lógica: equipo → zonas → encuestadores arrastrados al mapa
 // ════════════════════════════════════════════════
+// Campo de nombre de zona con estado PROPIO: tipear no re-renderiza el modal
+// (ni el mapa) y no toca la base. Recién al apretar "Guardar" se hace UN solo
+// update, que dispara el padre con el nombre final.
+function NombreZonaInput({ nombre, onGuardar }) {
+  const [borrador, setBorrador] = useState("");
+  const [editado, setEditado] = useState(false);
+  // Mientras no se edita se muestra el nombre vigente; sin efectos ni copias.
+  const valor = editado ? borrador : nombre;
+
+  function guardar() {
+    const limpio = valor.trim();
+    if (!limpio) return;
+    onGuardar(limpio);
+    setEditado(false);
+  }
+
+  return (
+    <>
+      <input
+        value={valor}
+        onChange={(e) => { setBorrador(e.target.value); setEditado(true); }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") guardar();
+          else if (e.key === "Escape") { setEditado(false); e.currentTarget.blur(); }
+        }}
+        onClick={(e) => e.stopPropagation()}
+        style={{ flex: 1, border: "none", background: "transparent", fontSize: 13, fontWeight: 600, color: "#111", fontFamily: "DM Sans", outline: "none", cursor: "text", minWidth: 0, height: 28, lineHeight: "28px" }}
+      />
+      {editado && (
+        <button
+          onClick={(e) => { e.stopPropagation(); guardar(); }}
+          style={{ flexShrink: 0, background: "var(--accent)", color: "#fff", border: "none", borderRadius: 6, fontSize: 11, fontWeight: 700, padding: "4px 8px", cursor: "pointer", fontFamily: "DM Sans" }}
+        >
+          Guardar
+        </button>
+      )}
+    </>
+  );
+}
+
 export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
   const COLORES_ZONA = [
     "#1a472a",
@@ -1714,8 +1750,11 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
   // NUEVO: Estado para rastrear zonas modificadas
   // ════════════════════════════════════════════════
   const [zonasModificadas, setZonasModificadas] = useState(new Set());
+  // Evita que handleSave corra dos veces a la vez (el botón se deshabilita,
+  // pero el estado `saving` recién se actualiza en el próximo render).
+  const guardandoRef = useRef(false);
 
-  const [encuestasEquipoId, setEncuestasEquipoId] = useState(null);
+  const [, setEncuestasEquipoId] = useState(null);
   const encuestasEquipoIdRef = useRef(null);
   const mapaRef = useRef(null);
   const zonasDataRef = useRef({});
@@ -1940,11 +1979,14 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
 
   async function renombrarZona(id, nombre) {
     setZonas((prev) => prev.map((z) => (z.id === id ? { ...z, nombre } : z)));
-    // ════════════════════════════════════════════
-    // MARCAR ZONA COMO MODIFICADA al cambiar nombre
-    // ════════════════════════════════════════════
-    setZonasModificadas((prev) => new Set(prev).add(id));
-    await supabase.from("encuesta_zonas").update({ nombre }).eq("id", id);
+    // El nombre se persiste acá mismo, así que NO se marca la zona como
+    // modificada: marcarla hacía que "Guardar todo" reescribiera el polígono
+    // completo (area_geojson) solo por haber cambiado el nombre.
+    const { error } = await supabase.from("encuesta_zonas").update({ nombre }).eq("id", id);
+    if (error) {
+      console.error("[renombrarZona]", error);
+      setError("No se pudo guardar el nombre de la zona.");
+    }
   }
 
   function pedirEliminarZona(id, nombre) {
@@ -2064,11 +2106,25 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
   // MODIFICADO: handleSave con guardado selectivo de zonas
   // ════════════════════════════════════════════════
   async function handleSave() {
+    if (guardandoRef.current) return;
+    guardandoRef.current = true;
     setSaving(true);
     setError("");
 
     try {
       guardarSnapshotActual();
+
+      // Validar los polígonos ANTES de escribir nada: un polígono roto o
+      // gigante carga a la base en cada guardado de encuesta (ver
+      // lib/validarZona.js) y los triggers lo tragan sin avisar.
+      for (const z of zonas) {
+        if (!zonasModificadas.has(z.id) && z.id !== zonaActiva) continue;
+        const motivo = validarGeojsonZona(zonasDataRef.current[z.id], `"${z.nombre}"`);
+        if (motivo) {
+          setError(motivo);
+          return;
+        }
+      }
 
       // ════════════════════════════════════════════
       // Solo guardar zonas que fueron modificadas
@@ -2202,6 +2258,7 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
       console.error(err);
       setError(err.message);
     } finally {
+      guardandoRef.current = false;
       setSaving(false);
     }
   }
@@ -2218,7 +2275,7 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
 
   const [vistaGeneral, setVistaGeneral] = useState(false);
 
-  const tabBtn = (key, label) => ({
+  const tabBtn = (key) => ({
     padding: "6px 18px",
     cursor: "pointer",
     fontFamily: "DM Sans",
@@ -2440,7 +2497,6 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
                 </div>
               )}
               {(equipos || []).map((eq) => {
-                const zonasEq = []; // contamos desde DB — se carga al abrir
                 return (
                   <div
                     key={eq.id}
@@ -3022,12 +3078,12 @@ export function ZonasYMuestreoModal({ encuesta, equipos, onClose, onSaved }) {
           onDragOver={e => { e.preventDefault(); setDropTarget(z.id); }}
           onDragLeave={() => setDropTarget(null)}
           onDrop={e => { e.preventDefault(); const encId = e.dataTransfer.getData("encId"); const encNombre = e.dataTransfer.getData("encNombre"); setDropTarget(null); if (encId) asignarEncAZona(encId, encNombre, z.id); }}
-          onClick={e => { if (draggingEnc) { asignarEncAZona(draggingEnc.id, draggingEnc.nombre, z.id); setDraggingEnc(null); } }}
+          onClick={() => { if (draggingEnc) { asignarEncAZona(draggingEnc.id, draggingEnc.nombre, z.id); setDraggingEnc(null); } }}
           style={{ marginBottom: 8, borderRadius: "var(--r2)", border: `2px solid ${puedeAsignar ? color : dropTarget === z.id ? color : esActiva ? color : "var(--border)"}`, background: puedeAsignar ? `${color}15` : dropTarget === z.id ? `${color}18` : esActiva ? `${color}0a` : "var(--paper)", transition: "all .15s", cursor: draggingEnc ? "pointer" : "default", position: "relative" }}>
           {fueModificada && <div style={{ position: "absolute", top: 4, right: 4, width: 7, height: 7, borderRadius: "50%", background: "#f59e0b", border: "2px solid #fff" }} title="Pendiente de guardar" />}
           <div style={{ padding: "14px 10px", minHeight: 48, display: "flex", alignItems: "center", gap: 5, cursor: "pointer", borderBottom: (esActiva || asigs.length > 0 || puedeAsignar) ? `1px solid ${color}25` : "none" }} onClick={() => cambiarZonaActiva(z.id)}>
             <div style={{ width: 8, height: 8, borderRadius: "50%", background: color, flexShrink: 0 }} />
-            <input value={z.nombre} onChange={e => renombrarZona(z.id, e.target.value)} onClick={e => e.stopPropagation()} style={{ flex: 1, border: "none", background: "transparent", fontSize: 13, fontWeight: 600, color: "#111", fontFamily: "DM Sans", outline: "none", cursor: "text", minWidth: 0, height: 28, lineHeight: "28px" }} />
+            <NombreZonaInput nombre={z.nombre} onGuardar={(n) => renombrarZona(z.id, n)} />
             <button onClick={e => { e.stopPropagation(); pedirEliminarZona(z.id, z.nombre); }} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--ink3)", fontSize: 13, padding: "0 2px", lineHeight: 1, flexShrink: 0 }}>×</button>
           </div>
           {asigs.length > 0 && (

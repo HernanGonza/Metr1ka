@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo, Fragment } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { crearRefrescoSuave } from '../../lib/refrescoSuave'
 import { useAuth } from '../../hooks/useAuth'
 import { Topbar } from '../../components/layout'
 import { Spinner, Select } from '../../components/ui'
@@ -686,8 +687,6 @@ export default function EncuestaDetalle() {
   useEffect(() => {
     if (!id || !perfil?.organizacion_id) return
 
-    let debounce = null
-
     async function revisarNuevos() {
       try {
         const { data } = await supabase.rpc('get_encuesta_full', {
@@ -706,26 +705,26 @@ export default function EncuestaDetalle() {
       } catch (e) { console.error('[realtime reload]', e) }
     }
 
+    // Máximo una revisión cada 30 s y nunca con la pestaña oculta
+    const refresco = crearRefrescoSuave(revisarNuevos, { minMs: 30_000 })
+
     const channel = supabase
       .channel(`encuesta-live-${id}`)
       .on('postgres_changes', {
         event: 'INSERT',
         schema: 'public',
         table: 'sesiones_respuesta',
-      }, () => {
-        // Debounce 800ms para no chequear por cada respuesta de un batch
-        if (debounce) clearTimeout(debounce)
-        debounce = setTimeout(revisarNuevos, 800)
-      })
+        filter: `encuesta_id=eq.${id}`,
+      }, () => refresco.disparar())
       .subscribe((status) => {
         console.log('[realtime encuesta-detalle]', status)
       })
 
-    // Polling cada 20s como fallback (más agresivo que 30s)
-    const interval = setInterval(revisarNuevos, 20_000)
+    // Polling cada 2 min como respaldo
+    const interval = setInterval(refresco.disparar, 120_000)
 
     return () => {
-      if (debounce) clearTimeout(debounce)
+      refresco.cancelar()
       clearInterval(interval)
       supabase.removeChannel(channel)
     }
