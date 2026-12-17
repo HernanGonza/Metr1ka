@@ -598,8 +598,17 @@ const MapaZona = forwardRef(function MapaZona(
       const todasManzanas = await fetchManzanasCatastro(bbox);
       const manzanas = filtrarDentroDeZona(todasManzanas, zonaGeoJSON);
       if (!manzanas.length) {
+        // Zona sin manzanas (paraje, rural, fuera de catastro): igual se emite
+        // el polígono para poder guardarla. Antes se hacía return sin emitir
+        // y la zona nunca llegaba a zonasDataRef / zonasModificadas.
+        manzFeatRef.current = [];
+        parcelaRef.current = [];
+        selRef.current = new Set();
+        setNSel(0);
+        setNManz(0);
+        emitirCambioCompleto(zonaGeoJSON, [], new Set());
         setErrorMap(
-          `No se encontraron manzanas en la zona (el catastro devolvió ${todasManzanas.length})`,
+          `Zona sin manzanas en el catastro (devolvió ${todasManzanas.length}). Se puede guardar igual.`,
         );
         setLoading(false);
         return;
@@ -612,6 +621,8 @@ const MapaZona = forwardRef(function MapaZona(
       renderManzanas(L, map, manzanas, new Set());
       emitirCambioCompleto(zonaGeoJSON, manzanas, new Set());
     } catch (err) {
+      // Si falla el catastro, la zona dibujada igual se puede guardar.
+      try { emitirCambioCompleto(zonaLayer.toGeoJSON(), [], new Set()); } catch { /* noop */ }
       setErrorMap(err.message);
     }
     setLoading(false);
