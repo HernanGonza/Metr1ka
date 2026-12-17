@@ -124,7 +124,96 @@ function VistaProduccion({ encuesta, preguntas }) {
 }
 
 
-function PorZonaTabla({ statsZona, loading, onCargar, alertasSelectivas = {} }) {
+/* ── Encuestas sin zona: asignar a mano o re-resolver por GPS ── */
+function PanelSinZona({ encuestaId, onCambio }) {
+  const [abierto, setAbierto] = useState(false)
+  const [filas, setFilas] = useState([])
+  const [zonas, setZonas] = useState([])
+  const [sel, setSel] = useState({})
+  const [zonaDestino, setZonaDestino] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+
+  async function cargar() {
+    setBusy(true)
+    const [{ data: f, error: e1 }, { data: z }] = await Promise.all([
+      supabase.rpc('listar_sesiones_sin_zona', { p_encuesta_id: encuestaId }),
+      supabase.from('encuesta_zonas').select('id, nombre, orden').eq('encuesta_id', encuestaId).order('orden'),
+    ])
+    if (e1) setMsg('Error: ' + e1.message)
+    setFilas(f || []); setZonas(z || []); setSel({})
+    setBusy(false)
+  }
+
+  async function asignar() {
+    const ids = Object.keys(sel).filter(k => sel[k])
+    if (!ids.length || !zonaDestino) return
+    setBusy(true); setMsg('')
+    const { data, error } = await supabase.rpc('asignar_zona_sesiones', { p_encuesta_id: encuestaId, p_sesion_ids: ids, p_zona_id: zonaDestino })
+    setMsg(error ? 'Error: ' + error.message : `${data} encuesta(s) asignadas`)
+    await cargar(); onCambio?.()
+  }
+
+  async function resolverGps() {
+    setBusy(true); setMsg('')
+    const { data, error } = await supabase.rpc('resolver_sesiones_sin_zona', { p_encuesta_id: encuestaId })
+    setMsg(error ? 'Error: ' + error.message : `${data} encuesta(s) asignadas por GPS a las zonas actuales`)
+    await cargar(); onCambio?.()
+  }
+
+  const btn = { padding: '6px 12px', border: '1.5px solid var(--border2)', borderRadius: 'var(--r)', background: 'var(--paper)', cursor: 'pointer', fontSize: 13 }
+  const nSel = Object.values(sel).filter(Boolean).length
+
+  return (
+    <div style={{ background: 'var(--paper)', border: '1px solid var(--border)', borderRadius: 'var(--r2)', padding: '12px 16px' }}>
+      <button style={btn} onClick={() => { const v = !abierto; setAbierto(v); if (v) cargar() }}>
+        {abierto ? 'Cerrar' : 'Gestionar encuestas sin zona'}
+      </button>
+      {abierto && (
+        <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 12, color: 'var(--ink3)' }}>
+            Son encuestas cuyo GPS cayó fuera de todas las zonas. Podés crear zonas nuevas desde la configuración de la encuesta y usar "Re-resolver por GPS", o asignarlas a mano a la zona que quieras.
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select value={zonaDestino} onChange={e => setZonaDestino(e.target.value)} style={{ ...btn, cursor: 'default' }}>
+              <option value="">Zona destino…</option>
+              {zonas.map(z => <option key={z.id} value={z.id}>{z.nombre}</option>)}
+            </select>
+            <button style={btn} disabled={busy || !nSel || !zonaDestino} onClick={asignar}>Asignar seleccionadas ({nSel})</button>
+            <button style={btn} disabled={busy} onClick={resolverGps}>Re-resolver por GPS</button>
+            {msg && <span style={{ fontSize: 12, color: 'var(--ink2)' }}>{msg}</span>}
+          </div>
+          {filas.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--ink3)' }}>{busy ? 'Cargando…' : 'No hay encuestas sin zona.'}</div>
+          ) : (
+            <div style={{ maxHeight: 320, overflow: 'auto', border: '1px solid var(--border)', borderRadius: 'var(--r)' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead><tr style={{ background: 'var(--surface)' }}>
+                  <th style={{ padding: 6, width: 30 }}><input type="checkbox" checked={nSel === filas.length} onChange={e => setSel(e.target.checked ? Object.fromEntries(filas.map(f => [f.sesion_id, true])) : {})} /></th>
+                  <th style={{ padding: 6, textAlign: 'left' }}>Encuestador</th>
+                  <th style={{ padding: 6, textAlign: 'left' }}>Fecha</th>
+                  <th style={{ padding: 6, textAlign: 'left' }}>GPS</th>
+                </tr></thead>
+                <tbody>
+                  {filas.map(f => (
+                    <tr key={f.sesion_id} style={{ borderTop: '1px solid var(--border)' }}>
+                      <td style={{ padding: 6 }}><input type="checkbox" checked={!!sel[f.sesion_id]} onChange={e => setSel(p => ({ ...p, [f.sesion_id]: e.target.checked }))} /></td>
+                      <td style={{ padding: 6 }}>{f.encuestador_nombre || '—'}</td>
+                      <td style={{ padding: 6 }}>{new Date(f.completada_en).toLocaleString('es-AR')}</td>
+                      <td style={{ padding: 6, color: 'var(--ink3)' }}>{f.latitud != null ? `${Number(f.latitud).toFixed(5)}, ${Number(f.longitud).toFixed(5)}` : 'sin GPS'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function PorZonaTabla({ statsZona, loading, onCargar, alertasSelectivas = {}, encuestaId }) {
   const [abiertas, setAbiertas] = useState({})
   const [sort, setSort] = useState({ campo: null, dir: 'desc' })
   useEffect(() => { if (!statsZona && !loading) onCargar() }, [])
@@ -145,8 +234,9 @@ function PorZonaTabla({ statsZona, loading, onCargar, alertasSelectivas = {} }) 
         <span style={{ color: 'var(--accent)' }}><b style={{ fontFamily: 'var(--font-num)', fontSize: 16, fontWeight: 500 }}>{tot.completadas ?? 0}</b> completadas</span>
         <span style={{ color: 'var(--danger)' }}><b style={{ fontFamily: 'var(--font-num)', fontSize: 16, fontWeight: 500 }}>{tot.no_respuesta ?? 0}</b> no respuesta</span>
         {tot.sin_zona > 0 && <span style={{ color: 'var(--gold)' }}><b style={{ fontFamily: 'var(--font-num)', fontSize: 16, fontWeight: 500 }}>{tot.sin_zona}</b> sin zona</span>}
-        {tot.fuera_de_poligono > 0 && <span style={{ color: 'var(--ink3)' }} title="El GPS cayó fuera del polígono; se asignó la zona más cercana">{tot.fuera_de_poligono} fuera de polígono</span>}
+        {tot.fuera_de_poligono > 0 && <span style={{ color: 'var(--ink3)' }} title="Histórico: el GPS cayó fuera del polígono y se asignó la zona más cercana">{tot.fuera_de_poligono} fuera de polígono (aprox.)</span>}
       </div>
+      {encuestaId && tot.sin_zona > 0 && <PanelSinZona encuestaId={encuestaId} onCambio={onCargar} />}
       {Object.keys(alertasSelectivas).length > 0 && (
         <div style={{ background: 'var(--warning-light)', border: '1px solid #f59e0b', borderRadius: 'var(--r2)', padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ fontSize: 12, fontWeight: 700, color: '#b45309', textTransform: 'uppercase', letterSpacing: 0.5 }}>No-respuesta selectiva</div>
@@ -586,7 +676,7 @@ function VistaResultados({ encuesta, preguntas, resumen, respuestas, encuestador
       )}
 
       {vista === 'zonas' && (
-        <PorZonaTabla statsZona={statsZona} loading={loadingZonas} onCargar={onCargarZonas} alertasSelectivas={alertasSelectivas} />
+        <PorZonaTabla statsZona={statsZona} loading={loadingZonas} onCargar={onCargarZonas} alertasSelectivas={alertasSelectivas} encuestaId={encuesta?.id} />
       )}
 
       {vista === 'equipos' && <EquiposSnapshot snap={configSnapshot} />}
